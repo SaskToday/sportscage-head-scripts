@@ -507,3 +507,538 @@ document.addEventListener('DOMContentLoaded', function() {
     injectRbnLiveBannerV2();
   })();
 });
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/**
+ * SportsCage HockeyTech scoreboard (WHL + SJHL + SMAAAHL)
+ *
+ * Village: paste this whole file into Custom JavaScript / Head Scripts.
+ * Optional mount: <div id="sc-ht-scoreboard"></div>
+ *
+ * Optional config before this script:
+ *   window.SC_HT_SCOREBOARD = { leagues: ['whl','sjhl','smaaahl'], autoInject: true, refreshSeconds: 60 };
+ */
+(function () {
+  if (window.__scHtScoreboardLoaded) return;
+  window.__scHtScoreboardLoaded = true;
+
+  var defaults = {
+    leagues: ['whl', 'sjhl', 'smaaahl'],
+    autoInject: true,
+    refreshSeconds: 60,
+    daysBack: 2,
+    daysAhead: 5,
+    mount: '#sc-ht-scoreboard'
+  };
+
+  var LEAGUES = {
+    whl: {
+      key: 'f1aa699db3d81487',
+      clientCode: 'whl',
+      label: 'WHL',
+      extra: '',
+      gameUrl: function (id) {
+        return 'https://chl.ca/whl/gamecentre/' + id;
+      }
+    },
+    sjhl: {
+      key: '2fb5c2e84bf3e4a8',
+      clientCode: 'sjhl',
+      label: 'SJHL',
+      extra: '',
+      gameUrl: function (id) {
+        return 'https://sjhl.hockeytech.com/stats/game-center/' + id;
+      }
+    },
+    smaaahl: {
+      key: '3839009f16688a0d',
+      clientCode: 'smaaahl',
+      label: 'U18 AAA',
+      extra: '&site_id=2&league_id=1',
+      gameUrl: function (id) {
+        return 'https://www.smaaahl.com/stats/game-center/' + id;
+      }
+    }
+  };
+
+  var cfg = {};
+  var allGames = [];
+  var activeFilter = 'all';
+  var refreshTimer = null;
+
+  function assign(target, source) {
+    var key;
+    for (key in source) {
+      if (Object.prototype.hasOwnProperty.call(source, key) && source[key] != null) {
+        target[key] = source[key];
+      }
+    }
+    return target;
+  }
+
+  function getCfg() {
+    return assign(assign({}, defaults), window.SC_HT_SCOREBOARD || {});
+  }
+
+  function pad(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  function todayYmd() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function jsonp(url) {
+    return new Promise(function (resolve, reject) {
+      var cb = 'scHtCb' + Date.now() + Math.floor(Math.random() * 999);
+      var script = document.createElement('script');
+      var done = false;
+
+      function cleanup() {
+        if (script.parentNode) script.parentNode.removeChild(script);
+        try {
+          delete window[cb];
+        } catch (e) {
+          window[cb] = undefined;
+        }
+      }
+
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new Error('HockeyTech request timed out'));
+      }, 12000);
+
+      window[cb] = function (data) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cleanup();
+        resolve(data);
+      };
+
+      script.onerror = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cleanup();
+        reject(new Error('HockeyTech request failed'));
+      };
+
+      script.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'callback=' + cb;
+      document.head.appendChild(script);
+    });
+  }
+
+  function feedUrl(league) {
+    return (
+      'https://lscluster.hockeytech.com/feed/?feed=modulekit&view=scorebar' +
+      '&key=' + league.key +
+      '&fmt=json&client_code=' + league.clientCode +
+      '&lang=en&numberofdaysback=' + cfg.daysBack +
+      '&numberofdaysahead=' + cfg.daysAhead +
+      league.extra
+    );
+  }
+
+  function gameState(game) {
+    var status = String(game.GameStatus || '');
+    var label = String(game.GameStatusStringLong || game.GameStatusString || '').toLowerCase();
+    if (status === '4' || label.indexOf('final') !== -1) return 'final';
+    if (status === '1') return 'upcoming';
+    return 'live';
+  }
+
+  function stateLabel(game) {
+    var state = gameState(game);
+    if (state === 'final') {
+      return game.GameStatusStringLong && /so|ot/i.test(game.GameStatusStringLong)
+        ? game.GameStatusStringLong
+        : 'Final';
+    }
+    if (state === 'live') {
+      if (String(game.Intermission) === '1') return 'INT';
+      var period = game.PeriodNameShort || game.PeriodNameLong || '';
+      var clock = game.GameClock || '';
+      return (period + ' ' + clock).replace(/^\s+|\s+$/g, '') || 'Live';
+    }
+    return game.ScheduledFormattedTime || game.GameStatusString || '';
+  }
+
+  function normalize(game, leagueKey) {
+    var state = gameState(game);
+    var date = game.Date || '';
+    return {
+      id: String(game.ID || ''),
+      leagueKey: leagueKey,
+      leagueLabel: LEAGUES[leagueKey].label,
+      href: LEAGUES[leagueKey].gameUrl(game.ID),
+      state: state,
+      statusText: stateLabel(game),
+      date: date,
+      dateLabel: date === todayYmd() ? 'Today' : (game.GameDate || date),
+      sort: game.GameDateISO8601 || game.Ord || date,
+      visitor: {
+        code: game.VisitorCode || '',
+        name: game.VisitorLongName || game.VisitorNickname || '',
+        goals: Number(game.VisitorGoals || 0),
+        logo: game.VisitorLogo || ''
+      },
+      home: {
+        code: game.HomeCode || '',
+        name: game.HomeLongName || game.HomeNickname || '',
+        goals: Number(game.HomeGoals || 0),
+        logo: game.HomeLogo || ''
+      }
+    };
+  }
+
+  function sortGames(games) {
+    var rank = { live: 0, upcoming: 1, final: 2 };
+    return games.slice().sort(function (a, b) {
+      if (rank[a.state] !== rank[b.state]) return rank[a.state] - rank[b.state];
+      if (a.state === 'final') return a.sort < b.sort ? 1 : -1;
+      return a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0;
+    });
+  }
+
+  function loadLeague(leagueKey) {
+    var league = LEAGUES[leagueKey];
+    return jsonp(feedUrl(league)).then(function (data) {
+      var rows = (((data || {}).SiteKit || {}).Scorebar) || [];
+      return rows
+        .map(function (game) {
+          return normalize(game, leagueKey);
+        })
+        .filter(function (game) {
+          var visitor = (game.visitor.code || '').toUpperCase();
+          var home = (game.home.code || '').toUpperCase();
+          return visitor && home && visitor !== 'TBD' && home !== 'TBD';
+        });
+    });
+  }
+
+  function teamRow(team, isWinner, hideScore) {
+    return (
+      '<span class="sc-ht-team' + (isWinner ? ' is-winner' : '') + '">' +
+        (team.logo
+          ? '<img class="sc-ht-logo" src="' + escapeHtml(team.logo) + '" alt="" width="18" height="18">'
+          : '<span class="sc-ht-logo sc-ht-logo--empty"></span>') +
+        '<span class="sc-ht-code">' + escapeHtml(team.code) + '</span>' +
+        '<span class="sc-ht-score">' + (hideScore ? '' : escapeHtml(team.goals)) + '</span>' +
+      '</span>'
+    );
+  }
+
+  function cardHtml(game) {
+    var hideScore = game.state === 'upcoming';
+    var visitorWins = game.state === 'final' && game.visitor.goals > game.home.goals;
+    var homeWins = game.state === 'final' && game.home.goals > game.visitor.goals;
+    return (
+      '<a class="sc-ht-card is-' + game.state + '" href="' + escapeHtml(game.href) + '" target="_blank" rel="noopener noreferrer">' +
+        '<span class="sc-ht-card-top">' +
+          '<span class="sc-ht-league">' + escapeHtml(game.leagueLabel) + '</span>' +
+          '<span class="sc-ht-status">' + escapeHtml(game.statusText) + '</span>' +
+        '</span>' +
+        teamRow(game.visitor, visitorWins, hideScore) +
+        teamRow(game.home, homeWins, hideScore) +
+        '<span class="sc-ht-date">' + escapeHtml(game.dateLabel) + '</span>' +
+      '</a>'
+    );
+  }
+
+  function cssText() {
+    return [
+      '#sc-ht-scoreboard, .sc-ht-scoreboard {',
+      '  --sc-ht-green: #016a1b;',
+      '  --sc-ht-ink: #e8f3ea;',
+      '  --sc-ht-muted: rgba(232,243,234,.62);',
+      '  font-family: "Source Sans 3", "Open Sans", Arial, sans-serif;',
+      '  background: #0f1c13;',
+      '  color: var(--sc-ht-ink);',
+      '  border-bottom: 1px solid #014814;',
+      '  position: relative;',
+      '  z-index: 5;',
+      '  width: 100%;',
+      '}',
+      '.sc-ht-wrap {',
+      '  display: flex;',
+      '  align-items: stretch;',
+      '  gap: 10px;',
+      '  max-width: 1280px;',
+      '  margin: 0 auto;',
+      '  padding: 8px 12px;',
+      '}',
+      '.sc-ht-rail {',
+      '  flex: 0 0 auto;',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  justify-content: center;',
+      '  gap: 6px;',
+      '  min-width: 108px;',
+      '}',
+      '.sc-ht-kicker {',
+      '  font-size: 10px;',
+      '  font-weight: 700;',
+      '  letter-spacing: .16em;',
+      '  text-transform: uppercase;',
+      '  color: #7dcc8a;',
+      '}',
+      '.sc-ht-filters { display: flex; flex-wrap: wrap; gap: 4px; max-width: 220px; }',
+      '.sc-ht-filter {',
+      '  appearance: none;',
+      '  border: 1px solid rgba(255,255,255,.16);',
+      '  background: transparent;',
+      '  color: var(--sc-ht-ink);',
+      '  border-radius: 999px;',
+      '  font: inherit;',
+      '  font-size: 11px;',
+      '  font-weight: 700;',
+      '  letter-spacing: .04em;',
+      '  padding: 3px 8px;',
+      '  cursor: pointer;',
+      '}',
+      '.sc-ht-filter.is-on { background: var(--sc-ht-green); border-color: var(--sc-ht-green); }',
+      '.sc-ht-track {',
+      '  display: flex;',
+      '  gap: 8px;',
+      '  overflow-x: auto;',
+      '  padding: 2px 0 6px;',
+      '  scrollbar-width: thin;',
+      '}',
+      '.sc-ht-card {',
+      '  flex: 0 0 148px;',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 3px;',
+      '  background: #173221;',
+      '  border: 1px solid rgba(255,255,255,.08);',
+      '  border-radius: 6px;',
+      '  padding: 8px 9px 7px;',
+      '  text-decoration: none !important;',
+      '  color: inherit;',
+      '  min-height: 86px;',
+      '}',
+      '.sc-ht-card:hover { border-color: #3d9a52; color: inherit; }',
+      '.sc-ht-card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }',
+      '.sc-ht-league { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--sc-ht-muted); }',
+      '.sc-ht-status { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #b7d8bd; }',
+      '.sc-ht-card.is-live { border-color: rgba(255,59,59,.55); }',
+      '.sc-ht-card.is-live .sc-ht-status { color: #ff6b6b; }',
+      '.sc-ht-card.is-live .sc-ht-status::before {',
+      '  content: "";',
+      '  display: inline-block;',
+      '  width: 6px;',
+      '  height: 6px;',
+      '  margin-right: 5px;',
+      '  border-radius: 50%;',
+      '  background: #ff3b3b;',
+      '  box-shadow: 0 0 0 0 rgba(255,59,59,.8);',
+      '  animation: sc-ht-pulse 1.6s ease-out infinite;',
+      '  vertical-align: middle;',
+      '}',
+      '.sc-ht-team { display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 6px; font-size: 13px; line-height: 1.2; }',
+      '.sc-ht-code { font-weight: 700; letter-spacing: .02em; }',
+      '.sc-ht-score { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 1.1em; text-align: right; }',
+      '.sc-ht-card.is-upcoming .sc-ht-score { opacity: 0; }',
+      '.sc-ht-team.is-winner .sc-ht-code, .sc-ht-team.is-winner .sc-ht-score { color: #fff; }',
+      '.sc-ht-logo { width: 18px; height: 18px; object-fit: contain; background: rgba(255,255,255,.04); border-radius: 3px; }',
+      '.sc-ht-logo--empty { display: inline-block; }',
+      '.sc-ht-date { font-size: 10px; color: var(--sc-ht-muted); margin-top: 2px; }',
+      '.sc-ht-msg { display: flex; align-items: center; color: var(--sc-ht-muted); font-size: 13px; padding: 18px 8px; }',
+      '@keyframes sc-ht-pulse {',
+      '  0% { box-shadow: 0 0 0 0 rgba(255,59,59,.55); }',
+      '  70% { box-shadow: 0 0 0 7px rgba(255,59,59,0); }',
+      '  100% { box-shadow: 0 0 0 0 rgba(255,59,59,0); }',
+      '}',
+      '@media (max-width: 640px) {',
+      '  .sc-ht-wrap { flex-direction: column; gap: 6px; padding: 8px; }',
+      '  .sc-ht-rail { flex-direction: row; align-items: center; justify-content: space-between; min-width: 0; }',
+      '  .sc-ht-card { flex-basis: 136px; }',
+      '}'
+    ].join('');
+  }
+
+  function injectCss() {
+    if (document.getElementById('sc-ht-scoreboard-css')) return;
+    var style = document.createElement('style');
+    style.id = 'sc-ht-scoreboard-css';
+    style.type = 'text/css';
+    style.textContent = cssText();
+    document.head.appendChild(style);
+  }
+
+  function activeLeagueKeys() {
+    return (cfg.leagues || []).filter(function (key) {
+      return LEAGUES[key];
+    });
+  }
+
+  function shellHtml() {
+    var filterButtons =
+      '<button type="button" class="sc-ht-filter is-on" data-filter="all">All</button>' +
+      activeLeagueKeys()
+        .map(function (key) {
+          return (
+            '<button type="button" class="sc-ht-filter" data-filter="' +
+            escapeHtml(key) +
+            '">' +
+            escapeHtml(LEAGUES[key].label) +
+            '</button>'
+          );
+        })
+        .join('');
+
+    return (
+      '<div class="sc-ht-wrap">' +
+        '<div class="sc-ht-rail">' +
+          '<div class="sc-ht-kicker">SportsCage Scores</div>' +
+          '<div class="sc-ht-filters" role="tablist" aria-label="League filter">' +
+            filterButtons +
+          '</div>' +
+        '</div>' +
+        '<div class="sc-ht-track" role="list" aria-label="Hockey scoreboard">Loading scores…</div>' +
+      '</div>'
+    );
+  }
+
+  function placeInBodyContainer(root) {
+    var bodyContainer = document.getElementById('body-container');
+    if (!bodyContainer) return false;
+    if (root.parentNode === bodyContainer && bodyContainer.firstChild === root) return true;
+    if (bodyContainer.firstChild) bodyContainer.insertBefore(root, bodyContainer.firstChild);
+    else bodyContainer.appendChild(root);
+    return true;
+  }
+
+  function findMount() {
+    var existing = document.querySelector(cfg.mount) || document.getElementById('sc-ht-scoreboard');
+    if (existing) {
+      // Older builds injected above the fixed header and got covered. Relocate.
+      if (cfg.autoInject) placeInBodyContainer(existing);
+      return existing;
+    }
+    if (!cfg.autoInject) return null;
+
+    var root = document.createElement('div');
+    root.id = 'sc-ht-scoreboard';
+    root.className = 'sc-ht-scoreboard';
+
+    // Village uses a fixed header (and sometimes a fixed RBN banner). Injecting
+    // above #body-container hides the ticker behind those fixed layers.
+    // Put it inside #body-container so it sits under the nav in normal flow.
+    if (!placeInBodyContainer(root) && document.body) {
+      document.body.insertBefore(root, document.body.firstChild);
+    }
+    return root;
+  }
+
+  function visibleGames() {
+    if (activeFilter === 'all') return allGames;
+    return allGames.filter(function (game) {
+      return game.leagueKey === activeFilter;
+    });
+  }
+
+  function renderCards(root) {
+    var track = root.querySelector('.sc-ht-track');
+    if (!track) return;
+    var games = visibleGames();
+    if (!games.length) {
+      track.innerHTML = '<div class="sc-ht-msg">No games in this window.</div>';
+      return;
+    }
+    track.innerHTML = games.map(cardHtml).join('');
+  }
+
+  function bindFilters(root) {
+    root.addEventListener('click', function (event) {
+      var btn = event.target.closest ? event.target.closest('.sc-ht-filter') : null;
+      if (!btn) return;
+      activeFilter = btn.getAttribute('data-filter') || 'all';
+      var buttons = root.querySelectorAll('.sc-ht-filter');
+      Array.prototype.forEach.call(buttons, function (el) {
+        if (el === btn) el.classList.add('is-on');
+        else el.classList.remove('is-on');
+      });
+      renderCards(root);
+    });
+  }
+
+  function renderError(root, message) {
+    var track = root.querySelector('.sc-ht-track');
+    if (track) track.innerHTML = '<div class="sc-ht-msg">' + escapeHtml(message) + '</div>';
+  }
+
+  function refresh(root, isFirst) {
+    var keys = cfg.leagues.filter(function (key) {
+      return LEAGUES[key];
+    });
+    Promise.all(keys.map(loadLeague))
+      .then(function (groups) {
+        allGames = sortGames([].concat.apply([], groups));
+        renderCards(root);
+      })
+      .catch(function () {
+        if (isFirst) renderError(root, 'Could not load HockeyTech scores.');
+      });
+  }
+
+  function start() {
+    cfg = getCfg();
+    injectCss();
+    var root = findMount();
+    if (!root) return;
+    root.classList.add('sc-ht-scoreboard');
+    root.setAttribute('aria-label', 'Saskatchewan hockey scores');
+    root.innerHTML = shellHtml();
+    bindFilters(root);
+    refresh(root, true);
+    if (refreshTimer) clearInterval(refreshTimer);
+    refreshTimer = setInterval(function () {
+      refresh(root, false);
+    }, Math.max(15, Number(cfg.refreshSeconds) || 60) * 1000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
