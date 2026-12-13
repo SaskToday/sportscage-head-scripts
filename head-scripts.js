@@ -535,6 +535,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
 
 
+
+
 /**
  * SportsCage HockeyTech scoreboard (WHL + SJHL + SMAAAHL)
  *
@@ -681,6 +683,9 @@ document.addEventListener('DOMContentLoaded', function() {
     var status = String(game.GameStatus || '');
     var label = String(game.GameStatusStringLong || game.GameStatusString || '').toLowerCase();
     if (status === '4' || label.indexOf('final') !== -1) return 'final';
+    // Status 8 = Postponed in the HockeyTech feed. Match the label too, so
+    // cancelled/suspended games never fall through to "live".
+    if (status === '8' || /postpon|cancel|suspend/.test(label)) return 'off';
     if (status === '1') return 'upcoming';
     return 'live';
   }
@@ -691,6 +696,9 @@ document.addEventListener('DOMContentLoaded', function() {
       return game.GameStatusStringLong && /so|ot/i.test(game.GameStatusStringLong)
         ? game.GameStatusStringLong
         : 'Final';
+    }
+    if (state === 'off') {
+      return game.GameStatusString || 'Postponed';
     }
     if (state === 'live') {
       if (String(game.Intermission) === '1') return 'INT';
@@ -730,10 +738,10 @@ document.addEventListener('DOMContentLoaded', function() {
   }
 
   function sortGames(games) {
-    var rank = { live: 0, upcoming: 1, final: 2 };
+    var rank = { live: 0, upcoming: 1, final: 2, off: 2 };
     return games.slice().sort(function (a, b) {
       if (rank[a.state] !== rank[b.state]) return rank[a.state] - rank[b.state];
-      if (a.state === 'final') return a.sort < b.sort ? 1 : -1;
+      if (rank[a.state] === 2) return a.sort < b.sort ? 1 : -1;
       return a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0;
     });
   }
@@ -767,7 +775,7 @@ document.addEventListener('DOMContentLoaded', function() {
   }
 
   function cardHtml(game) {
-    var hideScore = game.state === 'upcoming';
+    var hideScore = game.state === 'upcoming' || game.state === 'off';
     var visitorWins = game.state === 'final' && game.visitor.goals > game.home.goals;
     var homeWins = game.state === 'final' && game.home.goals > game.visitor.goals;
     return (
@@ -880,6 +888,8 @@ document.addEventListener('DOMContentLoaded', function() {
       '.sc-ht-code { font-weight: 700; letter-spacing: .02em; }',
       '.sc-ht-score { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 1.1em; text-align: right; }',
       '.sc-ht-card.is-upcoming .sc-ht-score { opacity: 0; }',
+      '.sc-ht-card.is-off { opacity: .6; }',
+      '.sc-ht-card.is-off .sc-ht-status { color: #f0c36b; }',
       '.sc-ht-team.is-winner .sc-ht-code, .sc-ht-team.is-winner .sc-ht-score { color: #fff; }',
       '.sc-ht-logo { width: 18px; height: 18px; object-fit: contain; background: rgba(255,255,255,.04); border-radius: 3px; }',
       '.sc-ht-logo--empty { display: inline-block; }',
