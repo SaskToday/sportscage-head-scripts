@@ -556,6 +556,10 @@ document.addEventListener('DOMContentLoaded', function() {
     refreshSeconds: 60,
     daysBack: 2,
     daysAhead: 5,
+    // Finished/postponed games stay this many hours after they end, then drop off.
+    keepFinalHours: 12,
+    // The feed has no end time, so a game is assumed to end this long after puck drop.
+    gameLengthHours: 3,
     mount: '#sc-ht-scoreboard'
   };
 
@@ -721,7 +725,7 @@ document.addEventListener('DOMContentLoaded', function() {
       statusText: stateLabel(game),
       date: date,
       dateLabel: date === todayYmd() ? 'Today' : (game.GameDate || date),
-      sort: game.GameDateISO8601 || game.Ord || date,
+      startMs: Date.parse(game.GameDateISO8601 || '') || 0,
       visitor: {
         code: game.VisitorCode || '',
         name: game.VisitorLongName || game.VisitorNickname || '',
@@ -738,12 +742,20 @@ document.addEventListener('DOMContentLoaded', function() {
   }
 
   function sortGames(games) {
-    var rank = { live: 0, upcoming: 1, final: 2, off: 2 };
+    // Live first, then recent finals (newest first), then upcoming.
+    var rank = { live: 0, final: 1, off: 1, upcoming: 2 };
     return games.slice().sort(function (a, b) {
       if (rank[a.state] !== rank[b.state]) return rank[a.state] - rank[b.state];
-      if (rank[a.state] === 2) return a.sort < b.sort ? 1 : -1;
-      return a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0;
+      if (rank[a.state] === 1) return b.startMs - a.startMs;
+      return a.startMs - b.startMs;
     });
+  }
+
+  function isFresh(game) {
+    if (game.state !== 'final' && game.state !== 'off') return true;
+    if (!game.startMs) return true;
+    var hours = Number(cfg.gameLengthHours) + Number(cfg.keepFinalHours);
+    return Date.now() - game.startMs < hours * 3600 * 1000;
   }
 
   function loadLeague(leagueKey) {
@@ -758,7 +770,8 @@ document.addEventListener('DOMContentLoaded', function() {
           var visitor = (game.visitor.code || '').toUpperCase();
           var home = (game.home.code || '').toUpperCase();
           return visitor && home && visitor !== 'TBD' && home !== 'TBD';
-        });
+        })
+        .filter(isFresh);
     });
   }
 
@@ -1056,3 +1069,4 @@ document.addEventListener('DOMContentLoaded', function() {
     start();
   }
 })();
+
