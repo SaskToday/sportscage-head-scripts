@@ -1070,3 +1070,93 @@ document.addEventListener('DOMContentLoaded', function() {
   }
 })();
 
+/* PostHog gated PoC: apply SaskToday CSS overlay when flag is on.
+ * Flag: sportscage-sasktoday-styling (boolean; optional payload { "mode": "overlay"|"swap"|"class-only" })
+ * Safe no-op when PostHog is missing or the flag is off.
+ */
+(function applySaskTodayStylingFlag() {
+  var FLAG = 'sportscage-sasktoday-styling';
+  var LINK_ID = 'ph-sasktoday-styling-css';
+  var CLASS = 'ph-sasktoday-styling';
+  var ST_CSS = 'https://sasktoday-css.pages.dev/main.css';
+
+  function normalizePayload(payload) {
+    if (!payload) return null;
+    if (typeof payload === 'string') {
+      try {
+        return JSON.parse(payload);
+      } catch (e) {
+        return null;
+      }
+    }
+    return payload;
+  }
+
+  function apply(enabled, payload) {
+    var root = document.documentElement;
+    var mode = (payload && payload.mode) || 'overlay';
+    var existing = document.getElementById(LINK_ID);
+    var scLink = document.querySelector(
+      'link[href*="sportscage-main-css.pages.dev/sportscage-main.css"]'
+    );
+
+    if (!enabled) {
+      root.classList.remove(CLASS);
+      if (existing) existing.remove();
+      if (scLink) scLink.disabled = false;
+      return;
+    }
+
+    root.classList.add(CLASS);
+
+    if (mode === 'swap') {
+      if (scLink) scLink.disabled = true;
+    } else if (scLink) {
+      scLink.disabled = false;
+    }
+
+    if (mode === 'class-only') {
+      if (existing) existing.remove();
+      return;
+    }
+
+    if (!existing) {
+      var link = document.createElement('link');
+      link.id = LINK_ID;
+      link.rel = 'stylesheet';
+      link.href = ST_CSS;
+      document.head.appendChild(link);
+    }
+  }
+
+  function run() {
+    if (!window.posthog || typeof window.posthog.onFeatureFlags !== 'function') {
+      return;
+    }
+
+    window.posthog.onFeatureFlags(function () {
+      var on = false;
+      try {
+        on = !!window.posthog.isFeatureEnabled(FLAG);
+      } catch (e) {
+        return;
+      }
+
+      var payload = null;
+      try {
+        if (typeof window.posthog.getFeatureFlagPayload === 'function') {
+          payload = normalizePayload(window.posthog.getFeatureFlagPayload(FLAG));
+        }
+      } catch (e) {}
+
+      apply(on, payload);
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', run);
+  } else {
+    run();
+  }
+})();
+
